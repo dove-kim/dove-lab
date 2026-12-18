@@ -7,9 +7,9 @@
 
 ## 시스템 구조
 
-![system](./doc/system.svg)
+![system](./docs/system.svg)
 
-1. **scheduler**: 잡마다 독립 스레드로 — KRX 당일 종목 동기화(08:05), 포트폴리오 시세·환율 갱신(07:30: 보유 해외 종가 + 원통화 환율), KIS 종목 상세·투자자동향 수집(12:00), 일일 파이프라인(21:00, 매일 실행: 최근 14일 창 주가 재수집으로 놓친 거래일 회수 → 지표·순위·커스텀 지표 ∥ DART 재무폴링·상장주식수·밸류에이션 → 모델 채점), DART 고유번호 주간 동기화(일 06:00). 역사적 수집은 ROOT 전용 백필 API(비동기, 재조회 ≤어제) + 대량 과거 데이터는 별도 스크립트. 진행률은 ROOT 대시보드로 조회.
+1. **scheduler**: 잡마다 독립 스레드로 수집·지표 계산·보정을 돌린다. 잡 목록과 시각은 [application/scheduler/README.md](./application/scheduler/README.md) 참고. 역사적 수집은 ROOT 전용 백필 API(비동기, 재조회 ≤어제) + 대량 과거 데이터는 별도 스크립트. 진행률은 ROOT 대시보드로 조회.
 2. **api**: REST API 서버 — 회원 인증 + 주식 데이터 조회 + 사용자 기능 권한 관리 + 운영(수집·스케줄러) 관리
 3. **web**: Next.js 기반 UI
 
@@ -18,42 +18,19 @@
 Spring Boot 3 / Java 21. 헥사고날(Ports & Adapters) 멀티모듈, DDD 전술 패턴.
 
 ```
-application/                Driver adapter — Spring Boot 실행 단위
-  scheduler                 @Scheduled 진입점 — 수집·지표 계산·보정 일괄 처리
-  api                       REST API 서버 (port 8081)
-
-domain/                     Aggregate 단위 모듈 (entity + repository + CQRS service)
-  auth                      Credential, InviteCode
-  user                      MemberProfile, MemberRole
-  user-feature              Capability(권한 enum), MemberCapabilityGrant, MemberCustomIndicatorGrant(지표별 접근)
-  market                    Exchange, ExchangeTradingDate, MarketListingSync
-  stock                     Stock, StockDetail, StockEvent(권리이벤트), StockPrice(RAW·ADJUSTED), StockTagValue
-  stock-collection          KIS 주가·권리이벤트(KSD)·투자자동향 수집 + KRX 종목 동기화 + 백필 런처(CollectionLauncher)
-  indicator                 StockFeatureDaily(지표 wide) + 지표 계산기 + 횡단면 순위(rank) + 각 커서(CAS)
-  fundamental               DART 재무제표(StockFundamental) + PIT 일별 밸류에이션(StockValuationDaily) + 상장주식수 이력(StockShareCount)
-  screening                 사용자 정의 종목 필터(불리언 트리 + 순서 파이프라인 FILTER·RANK) + 종목 세트 + 지표 프리셋
-  investor-flow             종목별 투자자 매매동향 (기관·외국인·개인)
-  model-serving             ML 모델 레지스트리(ML_MODEL) + 일일 채점 점수(STOCK_MODEL_SCORE)
-  custom-metric             ROOT 정의 커스텀 지표(DSL) — SERIES 시장지표(레짐·상승비율) 야간 계산·저장
-  system-event              수집·계산 운영 이벤트 기록 (ROOT 모니터링)
-  portfolio                 국내·해외 자산 포트폴리오 — 계좌·거래(PortfolioTransaction) fold로 보유·평단·라운드트립 파생, 보유종목 식별·배당추적(PortfolioHolding), 해외 종가·환율 스냅샷(PortfolioQuote/PortfolioFxRate), 리밸런싱 프리셋, 계좌 공유
-
-infrastructure/             Driven adapter
-  krx                       KRX API 어댑터 (Feign) — 종목·일별시세(상장주식수)
-  kis                       KIS API 어댑터 (Feign) + KisGate (초당 20회 율제한) — 국내·해외 주가
-  dart                      DART OpenAPI 어댑터 (Feign) — 재무제표·고유번호·공시
-  frankfurter               Frankfurter API 어댑터 (Feign) — 원통화→KRW 환율
-
-library/
-  jpa                       JpaConfig, QuerydslConfiguration
-  logging                   logback 공통 설정
-  concurrent                Parallel (가상 스레드 동시 수 제한)
-  workspace                 임시 작업파일 관리 (DART 원본·ML 아티팩트, 작업 전후 자동 정리)
-  api-quota / datetime      공통 API 할당량 / 날짜 유틸
-  job-status                스케줄러 진행률 레지스트리 (Redis)
+application/     api(REST :8081) · scheduler(@Scheduled 배치)   ← Driver adapter
+domain/          aggregate 단위 모듈 (entity + repo + QueryDSL + CQRS service)
+infrastructure/  krx · kis · dart · frankfurter                 ← Driven adapter
+library/         jpa · logging · api-quota · concurrent · datetime · job-status · workspace
 ```
 
-> ML 모델 아티팩트 실행(score.py ProcessBuilder)은 `domain/model-serving` 이 담당하며, api·scheduler Dockerfile에 python + 런타임(joblib·numpy·pandas·lightgbm·scikit-learn)이 포함된다.
+도메인 모듈 목록과 각 모듈이 소유한 aggregate, 계층 경계 원칙은 **[docs/architecture.md](./docs/architecture.md)** 에 있다(단일 원천).
+
+> ML 모델 아티팩트 실행(score.py ProcessBuilder)은 `domain/model-serving` 이 담당하며, api·scheduler Dockerfile에 python + 런타임이 포함된다 — [docs/ml-serving.md](./docs/ml-serving.md).
+
+## 개발 규칙·도메인 정책
+
+모듈 경계, 테스트, 영속성, 자원 예산 같은 개발 규칙과 주가·포트폴리오·밸류에이션·검색·모델 서빙의 도메인 정책은 **[AGENTS.md](./AGENTS.md)** 의 문서 지도에서 찾는다(`docs/` 아래, 단일 원천).
 
 ## 애플리케이션별 문서
 
@@ -63,6 +40,10 @@ library/
 |---|---|
 | scheduler | [application/scheduler/README.md](./application/scheduler/README.md) |
 | api | [application/api/README.md](./application/api/README.md) |
+
+외부 API 어댑터는 모듈별 README에 응답 정책·할당량이 정리돼 있다 —
+[krx](./infrastructure/krx/README.md) · [kis](./infrastructure/kis/README.md) · [dart](./infrastructure/dart/README.md).
+(frankfurter는 환율 조회 하나뿐이라 별도 문서 없음)
 
 ## 사전 준비
 
@@ -112,9 +93,11 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 # 기존 컨테이너·볼륨 정리 (최초 실행 또는 DB 초기화가 필요한 경우)
 docker compose -f docker-compose.local.yml down -v --remove-orphans
 
-# MySQL 기동
+# MySQL(3307) + Redis(6379) 기동
 docker compose -f docker-compose.local.yml up -d
 ```
+
+> api·scheduler 둘 다 Redis를 쓴다 — KIS 분산 율제한(`RedissonRateLimiter`)과 스케줄러 진행률(`JobStatusRegistry`).
 
 > `-v` 플래그는 MySQL 데이터 볼륨까지 삭제한다.
 > DB는 유지하고 컨테이너만 재시작할 때는 `-v` 없이 실행.
@@ -172,11 +155,14 @@ npm install
 cp .env.example .env.local
 # INTERNAL_API_URL 기본값: http://localhost:8081
 
-# 개발 서버 실행 (http://localhost:3000)
+# 개발 서버 실행 (http://localhost:3600)
 npm run dev
 ```
 
 ## 운영 배포
+
+이미지는 **main 푸시·태그에 GitHub Actions가 빌드해 GHCR로 올린다**(`.github/workflows/main.yml` — api·scheduler·web 3개).
+운영 서버는 그 이미지를 받아 compose로 띄운다.
 
 [docker-compose.prod.yml.example](./docker-compose.prod.yml.example)을 복사하여
 `<...>` 자리에 실제 값을 채운다.
@@ -191,11 +177,10 @@ mysql -u <user> -p <DB명> < scripts/init.sql
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-> 운영 DB에는 `init_data.sql`, `init_stock_data.sql`을 **실행하지 않는다.**
+> 운영 DB에는 `init_data.sql`을 **실행하지 않는다.**
 > 스키마(`init.sql`)만 적용하고 데이터는 수집 파이프라인이 채운다.
 
-> 백필 이후의 거래일은 일일 파이프라인(`DailyPipelineOrchestrator`)이 자동 등록한다. 파이프라인은 **주말·휴장일에도 실행**하며 최근 14일 창을 재수집해 실행 누락·연휴로 놓친 거래일을 회수한다(실제 거래일만 캘린더 등록).
-> 백필은 `STOCK_PRICE`가 EXCHANGE/PRICE_TYPE를 enum ordinal(TINYINT)로 저장하는 것을 전제로 한다 — PriceType.RAW=0, StockExchange KOSPI=0/KOSDAQ=1/KONEX=2.
+> 백필 이후의 거래일은 일일 파이프라인이 자동 등록한다. 재수집 창·거래일 회수·저장 형식(enum ordinal) 등 주가 데이터 규칙은 [docs/price-data.md](./docs/price-data.md) 참고.
 
 ## scripts/
 
@@ -204,32 +189,4 @@ docker compose -f docker-compose.prod.yml up -d
 | `init.sql` | 스키마 DDL (단일 진실 원천) |
 | `init_data.sql` | 로컬 개발용 사용자 시드 |
 | `scoring/score.py` | 모델 채점 스코어러 — 서버가 stdin/stdout JSON으로 호출 |
-
-### 신규 지표 추가 절차
-
-1. **코드**: `IndicatorType`에 값 추가 → Calculator 작성 → `TechnicalIndicatorConfig`에 빈 등록 → `StockFeatureDaily`에 컬럼(필드 + `set()`/`toIndicatorMap()` 케이스) 추가 → `init.sql`의 `STOCK_FEATURE_DAILY`에 컬럼 추가.
-2. **스키마 반영**: 운영 DB는 `ALTER TABLE STOCK_FEATURE_DAILY ADD COLUMN <컬럼> FLOAT;` (MySQL 8 nullable 컬럼은 INSTANT — 즉시).
-3. **과거 채우기**: 커서를 비우면 다음 배치가 1985년부터 전 그룹을 재계산하며 새 컬럼을 채운다.
-   ```sql
-   TRUNCATE TABLE INDICATOR_CURSOR;   -- 전 종목 전체 재계산 (수동 1회)
-   ```
-   - 전체 재계산 비용 = 약 1,500만 행 재기록(로컬 약 30-60분 / 운영 약 1-3시간). 신규 지표는 가끔 있는 일이라 허용한다.
-   - 일부만(예: ADJUSTED만) 재계산하려면 WHERE가 되는 `DELETE`(또는 `clearAdjusted`)를 쓴다.
-4. **지표 배치 실행** → 새 컬럼이 채워진다. 이후 일일 배치는 새 날짜만 계산(수 분).
-
-> `TRUNCATE`는 즉시 커밋(롤백 불가)이라 의도적으로 전체 재계산할 때만 쓴다.
-> 앱 코드에서는 native SQL 금지이므로 `repository.deleteAllInBatch()`를 사용한다.
-
-## Docker 메모리 설정
-
-`docker-compose.prod.yml.example`에 메모리 한계가 미리 설정되어 있다.
-8GB 서버 기준 권장값:
-
-| 서비스 | 컨테이너 한계 | JVM/Node 힙 설정 |
-|--------|-------------|-----------------|
-| scheduler | 1,536 MB | `-Xmx1100m -XX:+UseZGC` |
-| api | 1,024 MB | `-Xmx700m -XX:+UseG1GC` |
-| web | 768 MB | `--max-old-space-size=512` |
-| MySQL | 2,560 MB | `innodb_buffer_pool_size=1536M` |
-
-> JVM/Node 힙 옵션은 각 `Dockerfile`의 `JAVA_TOOL_OPTIONS` / `CMD` 에 이미 적용되어 있다.
+| `scoring/requirements.txt` | 채점 런타임 버전 핀(단일 원천) — api·scheduler Dockerfile이 함께 설치. [docs/ml-serving.md](./docs/ml-serving.md) |

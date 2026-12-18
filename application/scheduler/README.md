@@ -4,14 +4,14 @@ KRX/KIS/DART에서 종목·주가·투자자동향·재무를 수집하고 지�
 
 ## 스케줄
 
-각 `@Scheduled` 잡은 **독립 스레드**에서 실행된다(`spring.task.scheduling.pool.size`, 기본 5). 한 잡이 오래 걸려도 다른 잡을 막지 않으며, cron 잡은 자기 자신과 겹치지 않는다(완료 후 다음 발화 계산). 늦게 밀려 실행돼도 커서 멱등이라 안전하다.
+각 `@Scheduled` 잡은 독립 스레드에서 실행되고, cron 잡은 자기 자신과 겹치지 않는다(완료 후 다음 발화 계산). 늦게 밀려 실행돼도 커서 멱등이라 안전하다. 스레드 풀 설정과 겹침 규칙은 [docs/concurrency-and-jobs.md](../../docs/concurrency-and-jobs.md) 참고.
 
 | 시각 (KST) | 잡 | 설명 |
 |---|---|---|
 | 07:30 | `PortfolioMarketDataJob` | 미국장 마감 후 — 보유 해외 종목 종가(KIS) + 원통화 환율(Frankfurter) 스냅샷 갱신 (`PORTFOLIO_QUOTE`/`PORTFOLIO_FX_RATE`) |
 | 08:05 | `StockSyncJob` | KRX 당일 종목 스냅샷을 최신 상태로 upsert (신규 종목 포함) |
 | 12:00 | `StockDetailJob` | 전 종목 KIS 상세정보(`STOCK_DETAIL`) + 투자자매매동향(`INVESTOR_DAILY`) + 당일 권리이벤트(`STOCK_EVENT`, KSD) 수집 |
-| 21:00 | `DailyPipelineOrchestrator` | **매일 실행**(주말·휴장일 포함). 주가 수집 = **최근 14일 창 재수집**(하드 게이트) — 실행 누락·연휴로 놓친 거래일을 회수(멱등). 실제 거래일만 캘린더 등록(주말·휴장 제외). → **병렬** {① 지표 → 순위(rank) → 커스텀 지표(custom-metric) ∥ ② DART 공시 폴링 → 상장주식수 → 밸류에이션} → 모델 채점. 각 단계 실패는 시스템 이벤트로 격리(다음 단계 계속). |
+| 21:00 | `DailyPipelineOrchestrator` | **매일 실행**(주말·휴장일 포함). 주가 수집 = **최근 14일 창 재수집** — 이유와 규칙은 [docs/price-data.md](../../docs/price-data.md). → **병렬** {① 지표 → 순위(rank) → 커스텀 지표(custom-metric) ∥ ② DART 공시 폴링 → 상장주식수 → 밸류에이션} → 모델 채점. 각 단계 실패는 시스템 이벤트로 격리(다음 단계 계속). |
 | 일 06:00 | `FundamentalScheduledJobs` | DART 고유번호(corp_code) 주간 동기화 (신규 상장 반영) |
 
 > **KIS 데이터 가용 시각**: 장 마감(15:30) 후 약 20:00 KST부터 당일 주가 조회 가능 → 파이프라인은 21:00.
@@ -19,9 +19,9 @@ KRX/KIS/DART에서 종목·주가·투자자동향·재무를 수집하고 지�
 
 ## 동시성·자원
 
-- 병렬은 `Parallel`(library/concurrent, 가상 스레드 + 세마포어로 동시 수만 제한). 율제한은 `KisGate`가 별도 — KIS 초당 20회는 **Redis 분산**(`RedissonRateLimiter`, 50ms당 1건 균등)이라 api·scheduler를 동시에 띄워도 전체 합산으로 20/초를 지킨다.
-- API 작업 동시 수 `collection.concurrency`(기본 40, 대부분 게이트에서 park) / 비-API 지표 `indicator.concurrency`(기본 10, DB·CPU 병목).
-- 저사양 공유 서버 가정(약 4코어·코어당 저성능): 지표 동시성·DB 커넥션 풀은 작게, JVM `-Xmx`는 앱당 작게 캡(scheduler 예 768m). 단일 분석 쿼리는 1코어로 처리된다고 보고 풀스캔 의존 대신 인덱스로 범위를 좁힌다.
+규칙과 기본값은 **[docs/concurrency-and-jobs.md](../../docs/concurrency-and-jobs.md)** 단일 원천.
+요약: 병렬은 `Parallel`(동시 수만 제한), KIS 율제한은 `KisGate`(Redis 분산)가 별도로 강제하며 둘은 직교한다.
+자원 상한은 [docs/resource-budget.md](../../docs/resource-budget.md).
 
 ## 환경변수
 
@@ -29,7 +29,7 @@ KRX/KIS/DART에서 종목·주가·투자자동향·재무를 수집하고 지�
 |---|---|---|
 | `DB_HOST` / `DB_PORT` | MySQL 호스트/포트 | `127.0.0.1` / `3307` |
 | `DB_USERNAME` / `DB_PASSWORD` | DB 계정 | `dove_app` / `dove1234` |
-| `REDIS_HOST` / `REDIS_PORT` | Redis 호스트/포트 | `127.0.0.1` / `6380` |
+| `REDIS_HOST` / `REDIS_PORT` | Redis 호스트/포트 | `127.0.0.1` / `6379` |
 | `KRX_API_AUTH_KEY` | KRX Open API 인증키 (주가·상장주식수) | — (필수) |
 | `KIS_APP_KEY` / `KIS_APP_SECRET` | KIS API 앱키/시크릿 | — (필수) |
 | `DART_API_KEY` | DART OpenAPI 인증키 (재무제표 수집) | — (재무 기능 시 필수) |

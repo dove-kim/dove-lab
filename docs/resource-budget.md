@@ -5,7 +5,7 @@
 ## 목표 동작 한계 (budget)
 
 - **CPU**: 약 4코어 이하, 코어당 성능 낮음 가정. **단일 쿼리·단일 작업은 1코어로 처리**된다고 보고 설계(한 작업이 한 코어를 오래 점유하지 않게).
-- **앱 메모리**: JVM `-Xmx`를 앱당 약 768MB 이하로 캡(api·scheduler 각각). 기본 = RAM 25% 방치 금지.
+- **앱 메모리**: JVM `-Xmx`를 명시적으로 캡한다(기본값 = RAM 25% 방치 금지). 현재 운영값은 api 700m, scheduler 1100m — scheduler는 4천 종목 병렬 수집·지표 계산을 한 프로세스에서 돌려 api보다 큰 힙을 쓴다. 아래 배포 값 표 참고.
 - **앱+DB 합산 메모리**: 약 3GB 이내 목표(공유 환경, 나머지는 타 서비스·OS 몫).
 - **DB 핫 워킹셋**: 버퍼풀 약 1.5-2GB 안에 들어오게 설계 — 자주 읽는 인덱스·테이블이 이 안에 맞도록. 전 이력은 안 들어온다고 가정.
 
@@ -14,6 +14,19 @@
 - 전체 DB(데이터+인덱스+로그) **현재 100GB 이하** 유지.
 - **향후 50년 누적 증가에도 약 120GB 이내.** → 이 한계가 설계를 강제한다: 파생 대량 데이터는 **EAV 금지, wide + 압축 필수**(EAV 지표 한 종류만으로도 한계 초과). 무한 누적 로그(binlog)는 보존기간 캡.
 - 대량 테이블은 `ROW_FORMAT=COMPRESSED`. **신규 대량 테이블 추가 시 50년 누적 용량을 추정·기록**한다.
+
+## 배포 메모리 값 (8GB 서버 기준)
+
+`docker-compose.prod.yml.example`에 컨테이너 한계가, 각 `Dockerfile`의 `JAVA_TOOL_OPTIONS`/`CMD`에 힙 옵션이 적용돼 있다.
+
+| 서비스 | 컨테이너 한계 | JVM/Node 힙 |
+|--------|-------------|------------|
+| scheduler | 1,536 MB | `-Xmx1100m -XX:MaxMetaspaceSize=250m -XX:+UseZGC` |
+| api | 1,024 MB | `-Xmx700m -XX:MaxMetaspaceSize=200m -XX:+UseG1GC` |
+| web | 768 MB | `--max-old-space-size=512` |
+| MySQL | 2,560 MB | `innodb_buffer_pool_size=1536M` |
+
+MySQL은 운영 compose 예시에 포함돼 있지 않다(서버에서 별도 관리). 컨테이너 한계는 버퍼풀 + 20% 이상이어야 한다 — 아래 참고.
 
 ## DB 설정 예산 (도커 MySQL)
 

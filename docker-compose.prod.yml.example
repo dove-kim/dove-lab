@@ -50,6 +50,9 @@ services:
       # Redis
       REDIS_HOST: <Redis 호스트>
       REDIS_PORT: <Redis 포트>
+      # KIS API  ← 절대 커밋 금지. 투자의견·추정실적은 api가 KIS를 직접 호출한다(on-demand)
+      KIS_APP_KEY: <KIS 앱 키>
+      KIS_APP_SECRET: <KIS 앱 시크릿>
       # JWT  ← 반드시 32자 이상 무작위 문자열로 변경
       JWT_SECRET: <JWT 서명 키>
       JWT_ACCESS_EXPIRATION_MS: "900000"
