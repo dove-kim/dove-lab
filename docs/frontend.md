@@ -1,8 +1,10 @@
 # 프론트엔드 규칙 (Next.js)
 
-- CSS 직접 작성 금지. 스타일은 **Tailwind CSS**만 사용.
+- CSS 직접 작성 금지. 스타일은 **Tailwind CSS**만 사용. 공용 UI는 **shadcn** 컴포넌트(`components/ui/`) 기반.
 
 ## 디렉터리 구조 (Next.js App Router)
+
+웹 모듈 루트는 저장소의 `web/`이다. 아래 경로는 모두 `web/` 기준.
 
 ```
 src/
@@ -10,12 +12,15 @@ src/
   containers/    기능(메뉴) 단위 폴더. URL 구조가 아닌 도메인/기능 단위로 구성.
                  해당 기능에서만 쓰는 Client Component, 상수, 로직.
   components/    진짜 공통 컴포넌트만 (여러 페이지에서 재사용되는 것)
+    ui/          shadcn 컴포넌트 (CLI가 생성·갱신. 직접 수정은 최소화)
+  actions/       Server Action (auth.ts 등)
   services/      외부 통신 (backend.ts — backendFetch, unauthorized, safeJson)
-  utils/         순수 함수 유틸 (cx.ts, jwt.ts, filter.ts 등)
+  utils/         순수 함수 유틸 (cn.ts, cx.ts, jwt.ts, filter.ts 등)
   types/         타입 정의만. 함수/로직은 utils/로
   styles/        globals.css (Tailwind import)
   hooks/         공통 커스텀 훅 (필요 시)
   states/        전역 상태 (필요 시)
+  middleware.ts  라우트 가드 — 인증 쿠키 검사 + 봇 차단 + 인메모리 율제한
 ```
 
 ## containers/ 구조
@@ -27,14 +32,14 @@ containers/
   dashboard/              # 대시보드
   stock-search/           # STOCK_SEARCH 기능 전체
     main/                 # /stock-search (종목 검색 화면)
-    filters/              # /search-filters (필터 관리)
-    stock-sets/           # /stock-sets (종목 세트 관리)
-  settings/               # /settings (메뉴 설정)
+    filters/              # /search-filters (검색 필터 관리)
+  stock-filters/          # /stock-filters (종목 필터 — 태그·수치 조건)
+  portfolio/              # /portfolio/{now,ledger,performance,rebalance}
   admin/                  # /admin (기능 권한 관리, ADMIN 이상)
-  root/                   # /root (사용자 관리·초대 코드, ROOT 전용)
+  root/                   # /root (사용자 관리·초대 코드·운영, ROOT 전용)
 ```
 
-새 기능이 추가될 때 (`STOCK_LEDGER`, `BUDGET` 등) 동일 패턴으로 최상위 폴더를 추가한다.
+새 기능이 추가될 때 동일 패턴으로 최상위 폴더를 추가한다.
 
 ## 컴포넌트 규칙
 
@@ -65,5 +70,5 @@ containers/
 
 ## 스타일 토큰
 
-- `utils/cx.ts`의 `cx` 객체에서 공통 Tailwind 클래스 조합 관리 (`cx.input`, `cx.btnPrimary`, `cx.table.*` 등).
+- `utils/cx.ts`의 `cx` 객체에서 공통 Tailwind 클래스 조합 관리 (`cx.input`, `cx.btnPrimary`, `cx.table.*` 등). `cx`는 shadcn 변형(`buttonVariants`, `inputClassName`)을 `utils/cn.ts`의 `cn`으로 합성해 만든다.
 - 반복되는 클래스 조합이 생기면 `cx`에 추가. 인라인 중복 금지.

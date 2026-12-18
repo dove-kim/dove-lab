@@ -5,8 +5,8 @@
 베이스 URL: `https://openapi.koreainvestment.com:9443`  
 인증: OAuth 2.0 Bearer Token (`KisTokenManager` 가 자동 갱신)
 
-> **사용 범위**: 당일·역사적 주가 수집과 수정주가 적용(`PriceCollectionService`), 종목 상세정보(`StockDetailService`), 투자자매매동향(`InvestorCollectService`), 포트폴리오 해외 보유 종가(`KisOverseasPriceAdapter`)에 사용된다.  
-> 종목 목록 조회는 KRX(infrastructure/krx) 어댑터가 담당한다. 모든 KIS 호출은 `KisGate`(초당 20회)를 통과한다.
+> **사용 범위**: 당일·역사적 주가 수집과 수정주가 적용(`PriceCollectionService`), 종목 상세정보(`StockDetailCollectionService`), 투자자매매동향(`InvestorCollectService`), KSD 권리이벤트(`KisKsdEventFetcher` → `STOCK_EVENT`), 국내휴장일 조회(`KisTradingDayAdapter` — 일일 파이프라인의 거래일 판단), 포트폴리오 해외 보유 종가·일자 이력(`KisOverseasPriceAdapter`), 투자의견·추정실적 on-demand(`KisAnalystFetcher` — api가 직접 호출)에 사용된다.  
+> 종목 목록 조회는 KRX(infrastructure/krx) 어댑터가 담당한다. 모든 KIS 호출은 `KisGate`를 통과한다 — 율제한 값은 아래 [Rate Limit](#rate-limit) 참고.
 
 ## KRX vs KIS 역할 분리
 
@@ -32,6 +32,21 @@
 | CTPF1604R | 상품기본정보 (종목명·분류 등) | `/uapi/domestic-stock/v1/quotations/search-info` |
 | FHKST01010900 | 종목별 투자자매매동향 | `/uapi/domestic-stock/v1/quotations/inquire-investor` |
 | HHDFS00000300 | 해외주식 현재가 (포트폴리오 해외 보유 평가) | `/uapi/overseas-price/v1/quotations/price` |
+| HHDFS76240000 | 해외주식 기간별시세 (해외 종가 일자 이력) | `/uapi/overseas-price/v1/quotations/dailyprice` |
+| CTCA0903R | 국내휴장일조회 (`KisTradingDayAdapter`) | `/uapi/domestic-stock/v1/quotations/chk-holiday` |
+| FHKST663300C0 | 종목투자의견 (api on-demand) | `/uapi/domestic-stock/v1/quotations/invest-opinion` |
+| HHKST668300C0 | 종목추정실적 (api on-demand) | `/uapi/domestic-stock/v1/quotations/estimate-perform` |
+
+### KSD 권리이벤트 (`KisKsdEventFetcher` → `STOCK_EVENT`)
+
+| TR_ID | `StockEventType` | 경로 |
+|-------|------|------|
+| HHKDB669102C0 | `DIVIDEND` (배당) | `/uapi/domestic-stock/v1/ksdinfo/dividend` |
+| HHKDB669100C0 | `RIGHTS_ISSUE` (유상증자) | `/uapi/domestic-stock/v1/ksdinfo/paidin-capin` |
+| HHKDB669101C0 | `BONUS_ISSUE` (무상증자) | `/uapi/domestic-stock/v1/ksdinfo/bonus-issue` |
+| HHKDB669104C0 | `MERGER_SPLIT` (합병·분할) | `/uapi/domestic-stock/v1/ksdinfo/merger-split` |
+| HHKDB669105C0 | `PAR_CHANGE` (액면변경) | `/uapi/domestic-stock/v1/ksdinfo/rev-split` |
+| HHKDB669106C0 | `CAP_REDUCTION` (감자) | `/uapi/domestic-stock/v1/ksdinfo/cap-dcrs` |
 
 공통 파라미터 `FID_COND_MRKT_DIV_CODE`: `J`=KRX(KOSPI/KOSDAQ/KONEX), `NX`=NXT, `UN`=통합
 해외 파라미터 `EXCD`: `NAS`=나스닥, `NYS`=뉴욕, `AMS`=아멕스(NYSE Arca ETF 포함) 등
@@ -142,8 +157,12 @@
 
 ## Rate Limit
 
-- 모든 KIS 호출은 **`KisGate.call(supplier)`** 를 통과한다 — 호출 직전 초당 슬롯을 획득(블로킹)한다. 스레드(동시성) 수와 무관하게 초당 호출이 제한된다.
-- 슬롯 제어는 `RateLimiter` 구현으로 분리: 단일 프로세스는 `LocalRateLimiter`(Semaphore), 분산은 `RedissonRateLimiter`(`kis.api.quota.distributed=true`). 기본 `kis.api.stock-per-second`=20.
+이 모듈이 KIS 율제한의 **단일 진실 원천**이다. 다른 문서는 숫자를 복사하지 말고 여기를 가리킨다.
+
+- **KIS가 정한 한도는 초당 20건.** 우리가 거는 값은 `kis.api.stock-per-second` = **18**([KisProperties](src/main/java/com/dove/kis/config/KisProperties.java)). 한도에 딱 맞추면 초 경계에서 `EGW00201`이 나므로 여유를 둔다. **18을 20으로 올리면 그 에러가 돌아온다.**
+- 모든 KIS 호출은 **`KisGate.call(supplier)`** 를 통과한다 — 호출 직전 슬롯을 획득(블로킹)한다. 스레드(동시성) 수와 무관하게 호출 속도가 제한된다.
+- 슬롯은 항상 **Redis 분산**(`RedissonRateLimiter`, 키 `kis:stock:rate`, `RateType.OVERALL`)이라 api·scheduler 다중 인스턴스가 한도를 합산해 공유한다. 버스트를 막으려고 "1초당 N건"이 아니라 **`1000/N` ms당 1건**으로 균등 분산한다 — 18이면 55ms 간격.
+- 게이트는 rate 외에 **동시 상한**도 건다: `stock-max-concurrent`=20(세마포어). 슬롯 획득 타임아웃은 `stock-acquire-timeout-seconds`=30초, 일시오류·타임아웃 재시도는 `stock-max-retries`=5회이며 모두 실패하면 `KisRateLimitException`으로 배치를 중단한다.
 
 ---
 
@@ -154,7 +173,7 @@
 | HTTP 4xx/5xx (네트워크·인증) | `FeignException` |
 | `rt_cd != "0"` (API 비즈니스 에러) | `KisApiException(code, message)` |
 
-상위 수집 서비스(`PriceCollectionService`, `StockDetailService`, `InvestorCollectService`)는 `Parallel` 병렬 처리 중 KIS 오류가 나면 수집을 중단하고 `SystemEventCommandService.recordKisApiFailure()` 로 이력을 기록한다.
+상위 수집 서비스(`PriceCollectionService`, `StockDetailCollectionService`, `InvestorCollectService`)는 `Parallel` 병렬 처리 중 KIS 오류가 나면 수집을 중단하고 `SystemEventCommandService.recordKisApiFailure()` 로 이력을 기록한다.
 
 ---
 
